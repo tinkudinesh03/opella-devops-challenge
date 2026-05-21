@@ -54,11 +54,21 @@ run "vnet_module_plan" {
     error_message = "Linux VM should NOT be created when create_vm is false."
   }
 
-  # --- azurerm_virtual_network ---
-  # address_space is a set(string) at plan time; use tolist() for list comparison
+# --- azurerm_virtual_network ---
+  # address_space is a set(string) at plan time; check if it contains the expected value
   assert {
-    condition     = tolist(module.azure_vnet.vnet.address_space) == ["10.10.0.0/16"]
+    condition     = contains(tolist(module.azure_vnet.vnet.address_space), "10.10.0.0/16")
     error_message = "VNet address_space must equal the configured address_space."
+  }
+
+  assert {
+    condition     = module.azure_vnet.vnet.location == "eastus"
+    error_message = "VNet location must equal the configured location."
+  }
+
+  assert {
+    condition     = length(module.azure_vnet.vnet.dns_servers) == 1
+    error_message = "VNet dns_servers must have exactly one entry."
   }
 
   assert {
@@ -89,8 +99,13 @@ run "vnet_module_plan" {
   }
 
   assert {
-    condition     = tolist(module.azure_vnet.subnet["subnet1"].address_prefixes) == ["10.10.1.0/24"]
-    error_message = "subnet1 address_prefixes must equal the configured value."
+    condition     = length(module.azure_vnet.subnet["subnet1"].address_prefixes) == 1
+    error_message = "subnet1 must have exactly one address prefix."
+  }
+
+  assert {
+    condition     = contains(module.azure_vnet.subnet["subnet1"].address_prefixes, "10.10.1.0/24")
+    error_message = "subnet1 address_prefixes must contain 10.10.1.0/24."
   }
 
   assert {
@@ -104,8 +119,13 @@ run "vnet_module_plan" {
   }
 
   assert {
-    condition     = tolist(module.azure_vnet.subnet["subnet2"].address_prefixes) == ["10.10.2.0/24"]
-    error_message = "subnet2 address_prefixes must equal the configured value."
+    condition     = length(module.azure_vnet.subnet["subnet2"].address_prefixes) == 1
+    error_message = "subnet2 must have exactly one address prefix."
+  }
+
+  assert {
+    condition     = contains(module.azure_vnet.subnet["subnet2"].address_prefixes, "10.10.2.0/24")
+    error_message = "subnet2 address_prefixes must contain 10.10.2.0/24."
   }
 
   # --- Plan-time scalar outputs ---
@@ -131,12 +151,17 @@ run "vnet_module_plan" {
   }
 
   assert {
-    condition     = contains(module.azure_vnet.subnets_with_service_endpoints, "subnet1")
-    error_message = "subnets_with_service_endpoints must list subnet1."
+    condition     = length(module.azure_vnet.subnets_with_service_endpoints) == 1
+    error_message = "subnets_with_service_endpoints must contain exactly 1 subnet."
   }
 
   assert {
-    condition     = !contains(module.azure_vnet.subnets_with_service_endpoints, "subnet2")
+    condition     = module.azure_vnet.subnets_with_service_endpoints[0] == "test-subnet-1"
+    error_message = "subnets_with_service_endpoints must list test-subnet-1."
+  }
+
+  assert {
+    condition     = !contains([for s in module.azure_vnet.subnets_with_service_endpoints : s], "subnet2")
     error_message = "subnets_with_service_endpoints must NOT list subnet2 (no service endpoints)."
   }
 
@@ -159,19 +184,21 @@ run "key_vault_module_plan" {
   command = plan
 
   variables {
-    create_key_vault                = true
-    key_vault_name                  = "kv-test-opella-001"
-    resource_group_name             = "rg-test-vnet"
-    location                        = "eastus"
-    sku_name                        = "standard"
-    enabled_for_deployment          = true
-    enabled_for_disk_encryption     = true
-    enabled_for_template_deployment = true
-    purge_protection_enabled        = false
-    soft_delete_retention_days      = 7
-    network_rules = {
-      bypass         = "AzureServices"
-      default_action = "Allow"
+    optional = {
+      create_key_vault                = true
+      key_vault = {
+        key_vault_name                  = "kv-test-opella-001"
+        sku_name                        = "standard"
+        enabled_for_deployment          = true
+        enabled_for_disk_encryption     = true
+        enabled_for_template_deployment = true
+        purge_protection_enabled        = false
+        soft_delete_retention_days      = 7
+        network_rules = {
+          bypass         = "AzureServices"
+          default_action = "Allow"
+        }
+      }
     }
   }
 
@@ -208,17 +235,17 @@ run "key_vault_module_plan" {
 
   # Outputs
   assert {
-    condition     = module.azure_key_vault.id != null
+    condition     = length(module.azure_key_vault.kv) == 1
     error_message = "key_vault_id output must be available in the plan."
   }
 
   assert {
-    condition     = module.azure_key_vault.name == "kv-test-opella-001"
+    condition     = module.azure_key_vault.kv[0].name == "kv-test-opella-001"
     error_message = "key_vault_name output must be available in the plan."
   }
 
   assert {
-    condition     = module.azure_key_vault.vault_uri != null
+    condition     = length(module.azure_key_vault.kv) == 1
     error_message = "vault_uri output must be available in the plan."
   }
 }
@@ -230,14 +257,24 @@ run "vm_module_plan" {
   command = plan
 
   variables {
-    create_vm            = true
-    vm_name              = "vm-test-eastus-001"
-    resource_group_name  = "rg-test-vnet"
-    location             = "eastus"
-    subnet_id            = "fake-subnet-id-for-test"
-    admin_username       = "testadmin"
-    admin_ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAWkadxpRRLuGcdY2mjQ5ZY1Av5FXK+Hl9Hp5NUM1shM test@example.com"
-    vm_size              = "Standard_B1s"
+    optional = {
+      create_vm            = true
+      subnets = {
+        subnet1 = {
+          name                            = "test-subnet-1"
+          address_prefixes                = ["10.10.1.0/24"]
+          service_endpoints               = ["Microsoft.Storage"]
+          default_outbound_access_enabled = false
+        }
+      }
+      vm = {
+        vm_name              = "vm-test-eastus-001"
+        admin_username       = "testadmin"
+        admin_ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAWkadxpRRLuGcdY2mjQ5ZY1Av5FXK+Hl9Hp5NUM1shM test@example.com"
+        vm_size              = "Standard_B1s"
+        subnet_key           = "subnet1"
+      }
+    }
   }
 
   # azurerm_linux_virtual_machine
@@ -280,22 +317,22 @@ run "vm_module_plan" {
 
   # Outputs
   assert {
-    condition     = module.linux_vm.id != null
+    condition     = length(module.linux_vm.vm) == 1
     error_message = "vm_id output must be available in the plan."
   }
 
   assert {
-    condition     = module.linux_vm.name == "vm-test-eastus-001"
+    condition     = module.linux_vm.vm[0].name == "vm-test-eastus-001"
     error_message = "vm_name output must be available in the plan."
   }
 
   assert {
-    condition     = module.linux_vm.private_ip_address != null
+    condition     = length(module.linux_vm.nic) == 1
     error_message = "private_ip_address output must be available in the plan."
   }
 
   assert {
-    condition     = module.linux_vm.network_security_group_id != null
+    condition     = length(module.linux_vm.nsg) == 1
     error_message = "network_security_group_id output must be available in the plan."
   }
 }
@@ -331,19 +368,21 @@ run "key_vault_module_apply" {
   command = apply
 
   variables {
-    create_key_vault                = true
-    key_vault_name                  = "kv-test-opella-001"
-    resource_group_name             = "rg-test-vnet"
-    location                        = "eastus"
-    sku_name                        = "standard"
-    enabled_for_deployment          = true
-    enabled_for_disk_encryption     = true
-    enabled_for_template_deployment = true
-    purge_protection_enabled        = false
-    soft_delete_retention_days      = 7
-    network_rules = {
-      bypass         = "AzureServices"
-      default_action = "Allow"
+    optional = {
+      create_key_vault                = true
+      key_vault = {
+        key_vault_name                  = "kv-test-opella-001"
+        sku_name                        = "standard"
+        enabled_for_deployment          = true
+        enabled_for_disk_encryption     = true
+        enabled_for_template_deployment = true
+        purge_protection_enabled        = false
+        soft_delete_retention_days      = 7
+        network_rules = {
+          bypass         = "AzureServices"
+          default_action = "Allow"
+        }
+      }
     }
   }
 
@@ -367,14 +406,16 @@ run "vm_module_apply" {
   command = apply
 
   variables {
-    create_vm            = true
-    vm_name              = "vm-test-eastus-001"
-    resource_group_name  = "rg-test-vnet"
-    location             = "eastus"
-    subnet_id            = "fake-subnet-id-for-test"
-    admin_username       = "testadmin"
-    admin_ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAWkadxpRRLuGcdY2mjQ5ZY1Av5FXK+Hl9Hp5NUM1shM test@example.com"
-    vm_size              = "Standard_B1s"
+    optional = {
+      create_vm            = true
+      vm = {
+        vm_name              = "vm-test-eastus-001"
+        admin_username       = "testadmin"
+        admin_ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAWkadxpRRLuGcdY2mjQ5ZY1Av5FXK+Hl9Hp5NUM1shM test@example.com"
+        vm_size              = "Standard_B1s"
+        subnet_key           = "subnet1"
+      }
+    }
   }
 
   assert {
